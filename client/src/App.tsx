@@ -6,9 +6,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Header } from "@/components/Header";
 import NotFound from "@/pages/not-found";
 import Home from "@/pages/Home";
-import { useState } from "react";
+import { useAuth } from "@/hooks/useAuth";
+import type { User } from "@shared/schema";
 
-function Router({ isLoggedIn, onLogin, onLogout }: { isLoggedIn: boolean; onLogin: () => void; onLogout: () => void }) {
+function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
@@ -18,23 +19,32 @@ function Router({ isLoggedIn, onLogin, onLogout }: { isLoggedIn: boolean; onLogi
 }
 
 function App() {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const { user, isAuthenticated, isLoading } = useAuth();
+
+  const handleLogin = () => {
+    window.location.href = "/api/login";
+  };
+
+  const handleLogout = () => {
+    window.location.href = "/api/logout";
+  };
+
+  const typedUser = user as User | undefined;
+  const userName = typedUser
+    ? [typedUser.firstName, typedUser.lastName].filter(Boolean).join(" ") || typedUser.email || undefined
+    : undefined;
 
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Header
-          isLoggedIn={isLoggedIn}
-          userName={isLoggedIn ? "John Doe" : undefined}
-          onLogin={() => setIsLoggedIn(true)}
-          onLogout={() => setIsLoggedIn(false)}
+          isLoggedIn={isAuthenticated}
+          userName={userName}
+          onLogin={handleLogin}
+          onLogout={handleLogout}
           onProfile={() => console.log("Profile clicked")}
         />
-        <Router 
-          isLoggedIn={isLoggedIn}
-          onLogin={() => setIsLoggedIn(true)}
-          onLogout={() => setIsLoggedIn(false)}
-        />
+        <Router />
         <Toaster />
       </TooltipProvider>
     </QueryClientProvider>
