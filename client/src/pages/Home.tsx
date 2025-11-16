@@ -1,85 +1,218 @@
 import { Hero } from "@/components/Hero";
-import { ScheduleView } from "@/components/ScheduleView";
+import { EventCard, EventCardProps } from "@/components/EventCard";
 import { UserDashboard } from "@/components/UserDashboard";
-import { LoginForm } from "@/components/LoginForm";
-import { RegisterForm } from "@/components/RegisterForm";
 import { PaymentInstructions } from "@/components/PaymentInstructions";
-import {
-  Dialog,
-  DialogContent,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAuth } from "@/hooks/useAuth";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { isUnauthorizedError } from "@/lib/authUtils";
+import { format } from "date-fns";
+
+interface EventWithCounts {
+  id: string;
+  day: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  registered: number;
+  waitlist: number;
+}
+
+interface RegistrationWithDetails {
+  id: string;
+  status: string;
+  event: {
+    day: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+  };
+  payment?: {
+    status: string;
+  };
+}
 
 export default function Home() {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [showAuth, setShowAuth] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { toast } = useToast();
   const [showPayment, setShowPayment] = useState(false);
-  const [selectedEvent, setSelectedEvent] = useState<string>("");
+  const [selectedEvent, setSelectedEvent] = useState<EventWithCounts | null>(null);
+  const [selectedRegistrationId, setSelectedRegistrationId] = useState<string>("");
+  const [selectedPaymentId, setSelectedPaymentId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"schedule" | "dashboard">("schedule");
 
-  const handleLogin = (email: string, password: string) => {
-    console.log("Login:", email, password);
-    setIsLoggedIn(true);
-    setShowAuth(false);
-  };
+  // Fetch events
+  const { data: events = [], isLoading: eventsLoading } = useQuery<EventWithCounts[]>({
+    queryKey: ["/api/events"],
+    enabled: true,
+  });
 
-  const handleRegister = (name: string, email: string, password: string) => {
-    console.log("Register:", name, email, password);
-    setIsLoggedIn(true);
-    setShowAuth(false);
-  };
+  // Fetch user registrations
+  const { data: registrations = [] } = useQuery<RegistrationWithDetails[]>({
+    queryKey: ["/api/registrations/me"],
+    enabled: isAuthenticated,
+    retry: false,
+  });
 
-  const handleLogout = () => {
-    setIsLoggedIn(false);
-    setActiveTab("schedule");
-  };
+  // Register for event mutation
+  const registerMutation = useMutation({
+    mutationFn: async (eventId: string) => {
+      const response = await apiRequest("POST", "/api/registrations", { eventId });
+      return await response.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/events"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/registrations/me"] });
 
-  const handleEventRegister = (id: string) => {
-    if (!isLoggedIn) {
-      setShowAuth(true);
-      setAuthMode("login");
+      if (data.status === "registered" && data.payment) {
+        setSelectedRegistrationId(data.registration.id);
+        setSelectedPaymentId(data.payment.id);
+        setShowPayment(true);
+      } else if (data.status === "waitlist") {
+        toast({
+          title: "Added to Waitlist",
+          description: "The event is full. You've been added to the waitlist.",
+        });
+        setActiveTab("dashboard");
+      }
+    },
+    onError: (error: Error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Please Sign In",
+          description: "You need to sign in to register for events.",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 1000);
+        return;
+      }
+      toast({
+        title: "Registration Failed",
+        description: error.message || "Failed to register for event",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Submit payment mutation
+  const submitPaymentMutation = useMutation({
+    mutationFn: async (transactionId: string) => {
+      const response = await apiRequest("POST", `/api/payments/${selectedPaymentId}/submit`, { transactionId });
+      return await response.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Payment Submitted",
+        description: "Your payment has been submitted for verification. You'll be notified once it's confirmed.",
+      });
+      setShowPayment(false);
+      setActiveTab("dashboard");
+      queryClient.invalidateQueries({ queryKey: ["/api/registrations/me"] });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Submission Failed",
+        description: error.message || "Failed to submit payment",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handleEventRegister = (eventId: string) => {
+    if (!isAuthenticated) {
+      toast({
+        title: "Please Sign In",
+        description: "You need to sign in to register for events.",
+        variant: "destructive",
+      });
+      setTimeout(() => {
+        window.location.href = "/api/login";
+      }, 1000);
       return;
     }
-    setSelectedEvent(id);
-    setShowPayment(true);
+
+    const event = events.find((e) => e.id === eventId);
+    if (event) {
+      setSelectedEvent(event);
+      registerMutation.mutate(eventId);
+    }
   };
 
-  const handleJoinWaitlist = (id: string) => {
-    if (!isLoggedIn) {
-      setShowAuth(true);
-      setAuthMode("login");
-      return;
-    }
-    console.log("Join waitlist for event:", id);
+  const handleJoinWaitlist = (eventId: string) => {
+    handleEventRegister(eventId);
   };
 
   const handleConfirmPayment = (transactionId: string) => {
-    console.log("Payment confirmed for event:", selectedEvent, "Transaction:", transactionId);
-    setShowPayment(false);
-    setActiveTab("dashboard");
+    submitPaymentMutation.mutate(transactionId);
   };
 
-  const mockRegistrations = isLoggedIn
-    ? [
-        {
-          id: "1",
-          eventName: "Monday Session",
-          date: "Dec 25, 2024",
-          time: "8:00 PM - 11:00 PM",
-          status: "registered" as const,
-          paymentStatus: "verified" as const,
-        },
-      ]
-    : [];
+  // Get user registration status for each event
+  const getUserEventStatus = (eventId: string): "registered" | "waitlist" | undefined => {
+    // Find registration for this specific event by matching the event.date with the eventId
+    // Since we're fetching events with IDs, we need to match properly
+    const eventData = events.find((e) => e.id === eventId);
+    if (!eventData) return undefined;
+    
+    // Find registration that matches this event's date and day
+    const reg = registrations.find((r) => {
+      if (!r.event) return false;
+      const regDate = new Date(r.event.date);
+      const eventDate = new Date(eventData.date);
+      return (
+        r.event.day === eventData.day &&
+        regDate.getTime() === eventDate.getTime()
+      );
+    });
+    
+    if (!reg) return undefined;
+    return reg.status as "registered" | "waitlist";
+  };
+
+  // Convert events to EventCardProps
+  const eventCards: EventCardProps[] = events.map((event) => ({
+    id: event.id,
+    day: event.day,
+    date: new Date(event.date),
+    time: `${event.startTime} - ${event.endTime}`,
+    registered: event.registered,
+    capacity: event.capacity,
+    waitlist: event.waitlist,
+    userStatus: getUserEventStatus(event.id),
+    onRegister: handleEventRegister,
+    onJoinWaitlist: handleJoinWaitlist,
+  }));
+
+  // Convert registrations for UserDashboard
+  const userRegistrations = registrations.map((reg) => ({
+    id: reg.id,
+    eventName: `${reg.event?.day || "Event"} Session`,
+    date: reg.event?.date ? format(new Date(reg.event.date), "MMM dd, yyyy") : "",
+    time: reg.event ? `${reg.event.startTime} - ${reg.event.endTime}` : "",
+    status: reg.status as "registered" | "waitlist" | "pending_payment",
+    paymentStatus: reg.payment?.status as "pending" | "verified" | undefined,
+  }));
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <p className="text-muted-foreground">Loading...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">
       <div className="container mx-auto px-4 py-8 space-y-8">
         <Hero onGetStarted={() => setActiveTab("schedule")} />
 
-        {isLoggedIn && (
+        {isAuthenticated && (
           <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)}>
             <TabsList className="grid w-full max-w-md mx-auto grid-cols-2">
               <TabsTrigger value="schedule" data-testid="tab-schedule">
@@ -90,50 +223,63 @@ export default function Home() {
               </TabsTrigger>
             </TabsList>
             <TabsContent value="schedule" className="mt-8">
-              <ScheduleView
-                onRegister={handleEventRegister}
-                onJoinWaitlist={handleJoinWaitlist}
-              />
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-3xl font-bold mb-2">Upcoming Sessions</h2>
+                  <p className="text-muted-foreground">
+                    Register for your preferred badminton sessions. Sessions repeat weekly.
+                  </p>
+                </div>
+
+                {eventsLoading ? (
+                  <p className="text-center text-muted-foreground">Loading events...</p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {eventCards.map((event) => (
+                      <EventCard key={event.id} {...event} />
+                    ))}
+                  </div>
+                )}
+              </div>
             </TabsContent>
             <TabsContent value="dashboard" className="mt-8">
-              <UserDashboard registrations={mockRegistrations} />
+              <UserDashboard registrations={userRegistrations} />
             </TabsContent>
           </Tabs>
         )}
 
-        {!isLoggedIn && (
-          <ScheduleView
-            onRegister={handleEventRegister}
-            onJoinWaitlist={handleJoinWaitlist}
-          />
+        {!isAuthenticated && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-3xl font-bold mb-2">Upcoming Sessions</h2>
+              <p className="text-muted-foreground">
+                Sign in to register for badminton sessions. Sessions repeat weekly.
+              </p>
+            </div>
+
+            {eventsLoading ? (
+              <p className="text-center text-muted-foreground">Loading events...</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {eventCards.map((event) => (
+                  <EventCard key={event.id} {...event} />
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      <Dialog open={showAuth} onOpenChange={setShowAuth}>
-        <DialogContent className="sm:max-w-md">
-          {authMode === "login" ? (
-            <LoginForm
-              onLogin={handleLogin}
-              onSwitchToRegister={() => setAuthMode("register")}
-              onForgotPassword={() => console.log("Forgot password")}
-            />
-          ) : (
-            <RegisterForm
-              onRegister={handleRegister}
-              onSwitchToLogin={() => setAuthMode("login")}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-
       <Dialog open={showPayment} onOpenChange={setShowPayment}>
         <DialogContent className="sm:max-w-4xl">
-          <PaymentInstructions
-            zelleId="cincybadminton@example.com"
-            amount={5}
-            eventName={`Event ${selectedEvent}`}
-            onConfirmPayment={handleConfirmPayment}
-          />
+          {selectedEvent && (
+            <PaymentInstructions
+              zelleId="cincybadminton@example.com"
+              amount={5}
+              eventName={`${selectedEvent.day} - ${format(new Date(selectedEvent.date), "MMM dd, yyyy")} - ${selectedEvent.startTime} - ${selectedEvent.endTime}`}
+              onConfirmPayment={handleConfirmPayment}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>
